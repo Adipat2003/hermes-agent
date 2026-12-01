@@ -49,7 +49,7 @@ def _unquote_literal_spans(command: str, start: int = 0, end: int | None = None)
             literal = False
         if quote is None and kind == "char" and command[i] in _WORD_BREAKS:
             head = ""
-        elif not head:
+        elif not head and not (kind == "esc" and command[i + 1] == "\n"):  # a continuation is removed, not a char
             head = command[i]
     return "".join(out)
 
