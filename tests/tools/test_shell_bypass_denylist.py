@@ -147,6 +147,7 @@ class TestQuotedLiteralArguments:
             ("chmod '-R' 777 build", "chmod -R 777 build"),
             ("chown '-R' root build", "chown -R root build"),
             ("git reset '--hard'", "git reset --hard"),
+            ("git reset --'hard'", "git reset --hard"),
             ('git clean "-fdx"', "git clean -fdx"),
             ("git branch '-D' topic", "git branch -D topic"),
             ("find . '-exec' rm {} +", "find . -exec rm {} +"),
