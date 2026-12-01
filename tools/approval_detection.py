@@ -32,6 +32,7 @@ from tools.approval_home_fold import _rewrite_resolved_hermes_home, _rewrite_res
 from tools.approval_shell_tokens import _shell_tokens_with_spans
 from tools.approval_windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from tools.approval_applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
+from tools.approval_quoted_args import unquoted_literal_variant
 from tools.approval_quoted_newlines import _mask_quoted_newlines
 from tools.approval_variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from tools.approval_wmic import WmicShadowDeleteMatcher
@@ -1613,7 +1614,6 @@ def _command_detection_variants(
 
 def _single_command_detection_variants(
         command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
-    from tools.approval_quoted_args import unquoted_literal_variant
     from tools.approval_wrappers import literal_heredoc_bodies
     # Mask quoted newlines BEFORE normalization: normalization strips escapes (\" -> ") and ""
     # pairs, corrupting quote tracking (`echo "a\""` becomes an unterminated quote) so masking
@@ -1691,7 +1691,7 @@ def _single_command_detection_variants(
     # strips the backslash and leaves a real `;` that ends a segment-bounded match (`git -C my\\ repo push -f` too).
     joined = _join_escaped_word_chars(command)
     joined = _normalize_command_for_detection(_mask_quoted_newlines(joined)) if joined != command else ""
-    yield from filter(fresh, (joined, unquoted_literal_variant(command)))  # rm '-rf' X runs as rm -rf X (#131539)
+    yield from filter(fresh, (joined, unquoted_literal_variant(command, _normalize_command_for_detection, _mark_command_starts)))  # rm '-rf' X (#131539)
     # Quoting/escaping can spell an executable in pieces (r\m, r''m). Keep that deobfuscation scoped
     # to command words so arguments don't false-positive.
     # One variant with EVERY command word deobfuscated, not one full-length variant per word: a heredoc
