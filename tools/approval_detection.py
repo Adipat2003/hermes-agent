@@ -1691,7 +1691,7 @@ def _single_command_detection_variants(
     # strips the backslash and leaves a real `;` that ends a segment-bounded match (`git -C my\\ repo push -f` too).
     joined = _join_escaped_word_chars(command)
     joined = _normalize_command_for_detection(_mask_quoted_newlines(joined)) if joined != command else ""
-    yield from filter(fresh, (joined, unquoted_literal_variant(command, _normalize_command_for_detection, _mark_command_starts)))  # rm '-rf' X (#131539)
+    yield from filter(fresh, (joined, unquoted_literal_variant(command, _normalize_command_for_detection, _mark_command_starts, _iter_shell_command_word_spans)))  # rm '-rf' X (#131539)
     # Quoting/escaping can spell an executable in pieces (r\m, r''m). Keep that deobfuscation scoped
     # to command words so arguments don't false-positive.
     # One variant with EVERY command word deobfuscated, not one full-length variant per word: a heredoc

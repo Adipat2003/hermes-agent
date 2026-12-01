@@ -145,6 +145,7 @@ class TestQuotedLiteralArguments:
             ("sudo rm '-r'f ~", "sudo rm -rf ~"),
             ("rm \\\n'-rf' build", "rm -rf build"),
             ("kill -9 '-1'", "kill -9 -1"),
+            ("k'ill' -9 '-1'", "kill -9 -1"),
             ("chmod '-R' 777 build", "chmod -R 777 build"),
             ("chown '-R' root build", "chown -R root build"),
             ("git reset '--hard'", "git reset --hard"),
