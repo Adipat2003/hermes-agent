@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import threading
 import time
 from typing import Dict, Optional
 from hermes_cli.auth_constants import httpx
@@ -18,6 +19,10 @@ logger = logging.getLogger("hermes_cli.auth")
 # retried for this long (a success persists to auth.json instead).
 _ZAI_PROBE_FAILURE_TTL_SECONDS = 300
 _zai_probe_failed_until: dict[str, float] = {}
+_zai_unpersisted_endpoints: dict[str, str] = {}
+_zai_probe_outcomes: dict[str, tuple[float, str | None]] = {}
+_zai_probe_locks: dict[str, threading.Lock] = {}
+_zai_probe_locks_guard = threading.Lock()
 
 # Z.AI bills general/coding plans and global/China endpoints separately ("Insufficient balance" on
 # the wrong one), so probe once and cache. Candidate models are tried in order: newer coding-plan
@@ -87,29 +92,54 @@ def detect_zai_endpoint(api_key: str, timeout: float = 8.0) -> Optional[dict[str
         pool.shutdown(wait=False)
 
 
-def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
-    """Return the cached or detected endpoint, or default on a failed or negatively cached probe.
+def _zai_known_endpoint(key_hash: str, default_url: str) -> str | None:
+    """The persisted endpoint for this key (or one auth.json refused), the default while a failed probe is fresh, else None."""
+    from hermes_cli.auth import _load_auth_store, _load_provider_state
 
-    Successful detections are persisted by key hash when possible; persistence failure still returns the endpoint.
-    """
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _load_provider_state, _save_auth_store, _store_provider_state, detect_zai_endpoint
-
-    key_hash = hashlib.sha256(api_key.encode()).hexdigest()[:16]
-    state = _load_provider_state(_load_auth_store(), "zai") or {}
-    cached = state.get("detected_endpoint")
+    cached = (_load_provider_state(_load_auth_store(), "zai") or {}).get("detected_endpoint")
     if isinstance(cached, dict) and cached.get("base_url") and cached.get("key_hash", "") == key_hash:
         logger.debug("Z.AI: using cached endpoint %s", cached["base_url"])
         return cached["base_url"]
+    unpersisted = _zai_unpersisted_endpoints.get(key_hash)
+    if unpersisted:
+        return unpersisted
     # Only a success is persisted, so a failing key (429/401 on every endpoint) would re-run the
     # four chat-completion probes on every credential-pool load — dozens of times per picker open.
     if _zai_probe_failed_until.get(key_hash, 0.0) > time.time():
         return default_url
+    return None
+
+
+def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
+    """Return the cached or detected endpoint, or default on a failed or negatively cached probe.
+
+    Successful detections are persisted by key hash when possible. A call that finds a probe for its
+    key already running waits for it and reuses its outcome.
+    """
+    key_hash = hashlib.sha256(api_key.encode()).hexdigest()[:16]
+    asked = time.monotonic()
+    known = _zai_known_endpoint(key_hash, default_url)
+    if known is not None:
+        return known
+    with _zai_probe_locks_guard:
+        lock = _zai_probe_locks.setdefault(key_hash, threading.Lock())
+    with lock:
+        finished, endpoint = _zai_probe_outcomes.get(key_hash, (0.0, None))
+        if finished >= asked:
+            return endpoint or default_url
+        known = _zai_known_endpoint(key_hash, default_url)
+        return known if known is not None else _zai_probe_and_persist(api_key, key_hash, default_url)
+
+
+def _zai_probe_and_persist(api_key: str, key_hash: str, default_url: str) -> str:
+    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _load_provider_state, _save_auth_store, _store_provider_state, detect_zai_endpoint
 
     # Probe — may take up to ~8s per endpoint.
     detected = detect_zai_endpoint(api_key)
     if not (detected and detected.get("base_url")):
         logger.debug("Z.AI: probe failed, falling back to default %s", default_url)
         _zai_probe_failed_until[key_hash] = time.time() + _ZAI_PROBE_FAILURE_TTL_SECONDS
+        _zai_probe_outcomes[key_hash] = (time.monotonic(), None)
         return default_url
 
     detected_endpoint = {
@@ -117,7 +147,6 @@ def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
         "model": detected.get("model", ""), "label": detected.get("label", ""),
         "key_hash": key_hash,
     }
-    # Persist failure must not break resolution; worst case the next start re-probes.
     try:
         with _auth_store_lock():
             auth_store = _load_auth_store()  # reload under lock to avoid overwriting concurrent changes
@@ -127,6 +156,8 @@ def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
             _store_provider_state(auth_store, "zai", state_under_lock, set_active=False)
             _save_auth_store(auth_store)
     except Exception as exc:
-        logger.warning("Z.AI: could not persist detected endpoint (%s); will re-probe next start", exc, exc_info=True)
+        logger.warning("Z.AI: could not persist detected endpoint (%s); keeping it for this process", exc, exc_info=True)
+        _zai_unpersisted_endpoints[key_hash] = detected["base_url"]
+    _zai_probe_outcomes[key_hash] = (time.monotonic(), detected["base_url"])
     logger.info("Z.AI: auto-detected endpoint %s (%s)", detected["label"], detected["base_url"])
     return detected["base_url"]
